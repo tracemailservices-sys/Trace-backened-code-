@@ -39,7 +39,7 @@ const getContactRecipients = () => {
     if (envEmails) {
         return envEmails.split(',').map(email => email.trim()).filter(Boolean);
     }
-    return ['connect@tracenetwork.in', 'tracemailservices@gmail.com'];
+    return ['connect@tracenetwork.in', 'traceservers@gmail.com'];
 };
 
 const getCareerRecipients = () => {
@@ -47,7 +47,7 @@ const getCareerRecipients = () => {
     if (envEmails) {
         return envEmails.split(',').map(email => email.trim()).filter(Boolean);
     }
-    return ['hr@tracenetwork.in', 'tracemailservices@gmail.com'];
+    return ['hr@tracenetwork.in', 'traceservers@gmail.com'];
 };
 
 const getCertificateRecipients = () => {
@@ -59,7 +59,7 @@ const getCertificateRecipients = () => {
         'Vaibhav@tracenetwork.in',
         'ranadeep@tracenetwork.in',
         'ravi@tracenetwork.in',
-        'tracemailservices@gmail.com'
+        'traceservers@gmail.com'
     ];
 };
 
@@ -105,7 +105,7 @@ const sendMailWithFallback = async (mailOptions) => {
     } catch (primaryErr) {
         console.warn('Primary SMTP transport failed, trying fallback port...', primaryErr.message);
         const currentPort = parseInt(process.env.EMAIL_PORT, 10) || 587;
-        const fallbackPort = currentPort === 587 ? 2525 : (currentPort === 2525 ? 465 : 587);
+        const fallbackPort = currentPort === 465 ? 587 : 465;
         const fallbackSecure = fallbackPort === 465;
 
         const fallbackTransporter = createTransporter(fallbackPort, fallbackSecure);
@@ -113,8 +113,64 @@ const sendMailWithFallback = async (mailOptions) => {
     }
 };
 
-// ─── Smart Mailer (HTTPS Resend API primary, Nodemailer fallback) ──
+const extractSenderName = (fromHeader) => {
+    const match = String(fromHeader || '').match(/^"([^"]+)"/);
+    return match ? match[1] : 'Trace Network & Engineering';
+};
+
+// ─── Gmail Apps Script HTTPS Webhook (Port 443) ───────────────
+const sendViaGmailWebhook = async (mailOptions) => {
+    const webhookUrl = process.env.GMAIL_WEBHOOK_URL;
+    if (!webhookUrl) return null;
+
+    const payload = {
+        secret: process.env.GMAIL_WEBHOOK_SECRET || '',
+        to: mailOptions.to,
+        replyTo: mailOptions.replyTo || mailOptions.reply_to || undefined,
+        senderName: extractSenderName(mailOptions.from),
+        subject: mailOptions.subject,
+        html: mailOptions.html,
+    };
+
+    if (mailOptions.attachments && mailOptions.attachments.length > 0) {
+        payload.attachments = mailOptions.attachments.map(att => ({
+            filename: att.filename,
+            mimeType: att.contentType || 'application/octet-stream',
+            content: Buffer.isBuffer(att.content) ? att.content.toString('base64') : att.content,
+        }));
+    }
+
+    const response = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(20000),
+    });
+
+    if (!response.ok) {
+        throw new Error(`Gmail webhook HTTP ${response.status}`);
+    }
+
+    const result = await response.json();
+    if (!result?.ok) {
+        throw new Error(result?.error || 'Gmail webhook returned failure');
+    }
+
+    console.log('Email sent successfully via Gmail HTTPS webhook');
+    return result;
+};
+
+// ─── Smart Mailer (Gmail HTTPS Webhook -> Resend API -> Nodemailer SMTP) ──
 const sendMailSmart = async (mailOptions) => {
+    if (process.env.GMAIL_WEBHOOK_URL) {
+        try {
+            return await sendViaGmailWebhook(mailOptions);
+        } catch (webhookErr) {
+            console.warn('Gmail HTTPS webhook failed, trying next transport...', webhookErr.message);
+        }
+    }
+
     if (resendClient) {
         try {
             let toList = Array.isArray(mailOptions.to) ? mailOptions.to : [mailOptions.to];
@@ -152,7 +208,7 @@ const sendMailSmart = async (mailOptions) => {
     return await sendMailWithFallback(mailOptions);
 };
 
-const getSenderEmail = () => process.env.EMAIL_USER || 'tracemailservices@gmail.com';
+const getSenderEmail = () => process.env.EMAIL_USER || 'traceservers@gmail.com';
 
 // ─── Upload resume to Supabase Storage ───────────────────────
 async function uploadResume(file) {
@@ -233,6 +289,7 @@ router.get('/verify-smtp', requireAdmin, async (req, res) => {
             resendEngine: resendStatus,
             resendData: resendTestResult,
             config: {
+                gmailWebhookConfigured: Boolean(process.env.GMAIL_WEBHOOK_URL),
                 resendConfigured: Boolean(RESEND_KEY),
                 emailUserConfigured: Boolean(process.env.EMAIL_USER),
                 emailPassConfigured: Boolean(process.env.EMAIL_PASS)
@@ -408,6 +465,8 @@ router.get('/check-config', async (req, res) => {
                     CERTIFICATE_TO_EMAIL: process.env.CERTIFICATE_TO_EMAIL || 'NOT SET',
                     EMAIL_USER: process.env.EMAIL_USER ? 'SET' : 'NOT SET',
                     EMAIL_PASS: process.env.EMAIL_PASS ? 'SET' : 'NOT SET',
+                    GMAIL_WEBHOOK_URL: process.env.GMAIL_WEBHOOK_URL ? 'SET' : 'NOT SET',
+                    GMAIL_WEBHOOK_SECRET: process.env.GMAIL_WEBHOOK_SECRET ? 'SET' : 'NOT SET',
                     RESEND_API_KEY: process.env.RESEND_API_KEY ? 'SET' : 'NOT SET',
                 }
             }
@@ -563,6 +622,7 @@ router.post('/submit', upload.single('resume'), async (req, res) => {
             mailOptions.attachments = [{
                 filename: req.file.originalname,
                 content: req.file.buffer,
+                contentType: req.file.mimetype,
             }];
         }
 
