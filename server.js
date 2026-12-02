@@ -17,21 +17,27 @@ app.use((req, res, next) => {
 const ALLOWED_ORIGINS = new Set([
     'https://tracenetwork.in',
     'https://www.tracenetwork.in',
-    'https://tracenetwork.netlify.app',
-    'http://localhost:3000',
-    'http://localhost:5173',
-    'http://127.0.0.1:3000',
-    'http://127.0.0.1:5173',
     ...(process.env.CORS_ORIGINS
         ? process.env.CORS_ORIGINS.split(',').map(o => o.trim()).filter(Boolean)
         : []),
 ]);
 
+const isAllowedOrigin = (origin) => {
+    if (!origin || ALLOWED_ORIGINS.has(origin)) return true;
+    return (
+        /^https:\/\/([a-z0-9-]+\.)?tracenetwork\.in$/i.test(origin) ||
+        /^https:\/\/[a-z0-9-]+\.netlify\.app$/i.test(origin) ||
+        /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin) ||
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+    );
+};
+
 const corsOptions = {
     origin: (origin, callback) => {
-        if (!origin || ALLOWED_ORIGINS.has(origin) || /^https:\/\/[a-z0-9-]+--tracenetwork\.netlify\.app$/i.test(origin)) {
+        if (isAllowedOrigin(origin)) {
             return callback(null, true);
         }
+        console.warn('Blocked CORS origin:', origin);
         return callback(new Error('Not allowed by CORS'));
     },
     credentials: true,
