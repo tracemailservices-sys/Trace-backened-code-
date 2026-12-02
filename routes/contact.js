@@ -66,7 +66,7 @@ const getCertificateRecipients = () => {
 // ─── Nodemailer Transporter Factory (Fallback) ──────────────────
 const createTransporter = (overridePort = null, overrideSecure = null) => {
     const host = process.env.EMAIL_HOST || 'smtp.gmail.com';
-    const port = overridePort || parseInt(process.env.EMAIL_PORT, 10) || 465;
+    const port = overridePort || parseInt(process.env.EMAIL_PORT, 10) || 587;
     
     let secure = port === 465;
     if (overrideSecure !== null) {
@@ -104,8 +104,8 @@ const sendMailWithFallback = async (mailOptions) => {
         return await primaryTransporter.sendMail(mailOptions);
     } catch (primaryErr) {
         console.warn('Primary SMTP transport failed, trying fallback port...', primaryErr.message);
-        const currentPort = parseInt(process.env.EMAIL_PORT, 10) || 465;
-        const fallbackPort = currentPort === 465 ? 587 : 465;
+        const currentPort = parseInt(process.env.EMAIL_PORT, 10) || 587;
+        const fallbackPort = currentPort === 587 ? 2525 : (currentPort === 2525 ? 465 : 587);
         const fallbackSecure = fallbackPort === 465;
 
         const fallbackTransporter = createTransporter(fallbackPort, fallbackSecure);
