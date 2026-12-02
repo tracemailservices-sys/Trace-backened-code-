@@ -1,12 +1,9 @@
 const express = require('express');
 const router = express.Router();
-const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
 const supabase = require('../db');
 const requireAdmin = require('../middleware/requireAdmin');
-
-// Store files in memory so we can upload to Supabase Storage
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = require('../middleware/imageUpload');
 
 const BUCKET = 'blog-images';
 

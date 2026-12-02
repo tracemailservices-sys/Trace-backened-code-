@@ -21,14 +21,9 @@ const DB_PASSWORD = process.env.DB_PASSWORD || '';
 const DB_NAME     = process.env.DB_NAME     || 'trace_db';
 const DB_SSL      = process.env.DB_SSL === 'true';
 
-// Admin accounts — same as legacy create-admin.php
-const ADMINS = [
-  { username: 'admin',  password: 'admin@123'   },
-  { username: 'admin2', password: 'admin@Trace2' },
-  { username: 'admin3', password: 'admin@Trace3' },
-  { username: 'admin4', password: 'admin@Trace4' },
-  { username: 'admin5', password: 'admin@Trace5' },
-];
+// Optional initial admin via env vars (never hardcode passwords in source)
+const SEED_ADMIN_USERNAME = (process.env.SEED_ADMIN_USERNAME || '').trim();
+const SEED_ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD || '';
 
 async function setup() {
   let conn;
@@ -107,20 +102,20 @@ async function setup() {
     `);
     console.log('✅ Table: events');
 
-    // Insert admin users (bcrypt — same as PHP password_hash)
-    for (const admin of ADMINS) {
-      const hashed = await bcrypt.hash(admin.password, 10);
+    // Insert optional admin user from environment variables
+    if (SEED_ADMIN_USERNAME && SEED_ADMIN_PASSWORD) {
+      const hashed = await bcrypt.hash(SEED_ADMIN_PASSWORD, 12);
       await conn.query(
         `INSERT INTO users (username, password) VALUES (?, ?)
          ON DUPLICATE KEY UPDATE password = VALUES(password)`,
-        [admin.username, hashed]
+        [SEED_ADMIN_USERNAME, hashed]
       );
-      console.log(`✅ Admin user: ${admin.username}`);
+      console.log(`✅ Admin user seeded: ${SEED_ADMIN_USERNAME}`);
+    } else {
+      console.log('ℹ️  Skipped admin seeding (set SEED_ADMIN_USERNAME and SEED_ADMIN_PASSWORD to seed an admin).');
     }
 
-    console.log('\n🎉 Setup complete! You can now log in with:');
-    console.log('   Username: admin');
-    console.log('   Password: admin@123\n');
+    console.log('\n🎉 Setup complete!\n');
 
   } catch (err) {
     console.error('❌ Setup failed:', err.message);

@@ -26,9 +26,10 @@ CREATE INDEX IF NOT EXISTS idx_cert_users_email ON cert_users (LOWER(email));
 -- Enable Row Level Security (RLS)
 ALTER TABLE cert_users ENABLE ROW LEVEL SECURITY;
 
--- Allow service role / backend full access
-CREATE POLICY "Public write cert_users" ON cert_users FOR INSERT WITH CHECK (true);
-CREATE POLICY "Public read cert_users"  ON cert_users FOR SELECT USING (true);
+-- Remove overly permissive public policies if they were created previously.
+-- All reads/writes must go through the backend using SUPABASE_SERVICE_ROLE_KEY (which bypasses RLS).
+DROP POLICY IF EXISTS "Public write cert_users" ON cert_users;
+DROP POLICY IF EXISTS "Public read cert_users"  ON cert_users;
 
 
 ----------------------------------------------------------------

@@ -449,8 +449,8 @@ const buildEmailLayout = ({
 </html>`;
 };
 
-// ─── GET /api/contact/check-config  (Diagnostic - Check email config) ──
-router.get('/check-config', async (req, res) => {
+// ─── GET /api/contact/check-config  (Diagnostic - Admin Only) ────
+router.get('/check-config', requireAdmin, async (req, res) => {
     try {
         res.json({
             success: true,

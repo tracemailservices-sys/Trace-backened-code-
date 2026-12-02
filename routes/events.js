@@ -1,11 +1,9 @@
 const express = require('express');
 const router = express.Router();
-const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
 const supabase = require('../db');
 const requireAdmin = require('../middleware/requireAdmin');
-
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = require('../middleware/imageUpload');
 
 const BUCKET = 'event-images';
 

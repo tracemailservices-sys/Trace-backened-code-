@@ -14,10 +14,25 @@ app.use((req, res, next) => {
     next();
 });
 
+const ALLOWED_ORIGINS = new Set([
+    'https://tracenetwork.in',
+    'https://www.tracenetwork.in',
+    'https://tracenetwork.netlify.app',
+    'http://localhost:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:3000',
+    'http://127.0.0.1:5173',
+    ...(process.env.CORS_ORIGINS
+        ? process.env.CORS_ORIGINS.split(',').map(o => o.trim()).filter(Boolean)
+        : []),
+]);
+
 const corsOptions = {
     origin: (origin, callback) => {
-        // Allow all origins to prevent any CORS issues
-        callback(null, true);
+        if (!origin || ALLOWED_ORIGINS.has(origin) || /^https:\/\/[a-z0-9-]+--tracenetwork\.netlify\.app$/i.test(origin)) {
+            return callback(null, true);
+        }
+        return callback(new Error('Not allowed by CORS'));
     },
     credentials: true,
     optionsSuccessStatus: 200
