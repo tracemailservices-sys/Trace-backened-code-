@@ -74,16 +74,9 @@ CREATE TABLE IF NOT EXISTS admin_users (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Seed default admin accounts (passwords are bcrypt hashed)
--- These match the plain-text passwords used in the old hardcoded list.
--- You can regenerate hashes via: node -e "const b=require('bcryptjs');console.log(b.hashSync('admin@123',10))"
-INSERT INTO admin_users (username, password) VALUES
-  ('admin',  '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi'),
-  ('admin2', '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi'),
-  ('admin3', '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi'),
-  ('admin4', '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi'),
-  ('admin5', '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi')
-ON CONFLICT (username) DO NOTHING;
+-- Seed admin accounts using seed-admins.js (with SEED_ADMIN_USERNAME / SEED_ADMIN_PASSWORD)
+-- or generate a bcrypt hash locally:
+--   node -e "const b=require('bcryptjs');console.log(b.hashSync('YOUR_STRONG_PASSWORD',12))"
 
 -- ─── AUTO-UPDATE updated_at TRIGGER ──────────────────────────
 CREATE OR REPLACE FUNCTION update_updated_at()

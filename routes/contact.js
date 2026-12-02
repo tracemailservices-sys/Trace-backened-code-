@@ -6,9 +6,28 @@ const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
 const dns = require('dns');
 const net = require('net');
+const path = require('path');
 const supabase = require('../db');
+const requireAdmin = require('../middleware/requireAdmin');
 
-const upload = multer({ storage: multer.memoryStorage() });
+const ALLOWED_RESUME_EXTS = new Set(['.pdf', '.doc', '.docx']);
+const ALLOWED_RESUME_MIMES = new Set([
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (req, file, cb) => {
+        const ext = path.extname(file.originalname || '').toLowerCase();
+        if (ALLOWED_RESUME_EXTS.has(ext) && ALLOWED_RESUME_MIMES.has(file.mimetype)) {
+            return cb(null, true);
+        }
+        cb(new Error('Only PDF, DOC, and DOCX resume files (max 5 MB) are allowed.'));
+    },
+});
 const RESUME_BUCKET = 'resumes';
 
 const RESEND_KEY = process.env.RESEND_API_KEY;
@@ -71,7 +90,7 @@ const createTransporter = (overridePort = null, overrideSecure = null) => {
             pass: emailPass,
         },
         tls: {
-            rejectUnauthorized: false
+            rejectUnauthorized: true
         },
         connectionTimeout: 15000,
         greetingTimeout: 10000,
@@ -157,8 +176,8 @@ async function uploadResume(file) {
     return data.publicUrl;
 }
 
-// ─── GET /api/contact/test-network  (Raw TCP Diagnostic) ────
-router.get('/test-network', async (req, res) => {
+// ─── GET /api/contact/test-network  (Raw TCP Diagnostic - Admin Only) ────
+router.get('/test-network', requireAdmin, async (req, res) => {
     const testPort = (host, port) => new Promise((resolve) => {
         const socket = net.connect({ host, port, timeout: 5000 }, () => {
             socket.destroy();
@@ -183,8 +202,8 @@ router.get('/test-network', async (req, res) => {
     res.json({ success: true, results, resendConfigured: Boolean(RESEND_KEY) });
 });
 
-// ─── GET /api/contact/verify-smtp  (Diagnostic route for production) ──
-router.get('/verify-smtp', async (req, res) => {
+// ─── GET /api/contact/verify-smtp  (Diagnostic route - Admin Only) ──
+router.get('/verify-smtp', requireAdmin, async (req, res) => {
     try {
         let resendStatus = 'Not Configured';
         let resendTestResult = null;

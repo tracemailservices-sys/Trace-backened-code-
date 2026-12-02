@@ -4,7 +4,16 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const supabase = require('../db');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'fallback_secret_change_me';
+const getJwtSecret = () => {
+    const secret = process.env.JWT_SECRET;
+    if (!secret || secret === 'fallback_secret_change_me' || secret === 'supersecretjwtkey_replace_me') {
+        if (process.env.NODE_ENV === 'production') {
+            throw new Error('getJwtSecret() must be set to a strong value in production.');
+        }
+        return 'dev_only_jwt_secret_change_me';
+    }
+    return secret;
+};
 
 // ─── POST /api/auth/login ─────────────────────────────────────
 router.post('/login', async (req, res) => {
@@ -33,7 +42,7 @@ router.post('/login', async (req, res) => {
 
         const token = jwt.sign(
             { id: user.id, username: user.username },
-            JWT_SECRET,
+            getJwtSecret(),
             { expiresIn: '1d' }
         );
 
@@ -52,7 +61,7 @@ router.get('/me', (req, res) => {
     }
     const token = authHeader.split(' ')[1];
     try {
-        const decoded = jwt.verify(token, JWT_SECRET);
+        const decoded = jwt.verify(token, getJwtSecret());
         res.json({ id: decoded.id, username: decoded.username });
     } catch (_) {
         res.status(401).json({ message: 'Invalid or expired token.' });
@@ -68,7 +77,7 @@ router.post('/change-password', async (req, res) => {
 
     let decoded;
     try {
-        decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET);
+        decoded = jwt.verify(authHeader.split(' ')[1], getJwtSecret());
     } catch (_) {
         return res.status(401).json({ message: 'Invalid or expired token.' });
     }
