@@ -392,6 +392,31 @@ const buildEmailLayout = ({
 </html>`;
 };
 
+// ─── GET /api/contact/check-config  (Diagnostic - Check email config) ──
+router.get('/check-config', async (req, res) => {
+    try {
+        res.json({
+            success: true,
+            config: {
+                contactRecipients: getContactRecipients(),
+                careerRecipients: getCareerRecipients(),
+                certificateRecipients: getCertificateRecipients(),
+                senderEmail: getSenderEmail(),
+                envVars: {
+                    CONTACT_TO_EMAIL: process.env.CONTACT_TO_EMAIL || 'NOT SET',
+                    CAREER_TO_EMAIL: process.env.CAREER_TO_EMAIL || 'NOT SET',
+                    CERTIFICATE_TO_EMAIL: process.env.CERTIFICATE_TO_EMAIL || 'NOT SET',
+                    EMAIL_USER: process.env.EMAIL_USER ? 'SET' : 'NOT SET',
+                    EMAIL_PASS: process.env.EMAIL_PASS ? 'SET' : 'NOT SET',
+                    RESEND_API_KEY: process.env.RESEND_API_KEY ? 'SET' : 'NOT SET',
+                }
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
 // ─── POST /api/contact/send  (General contact form) ──────────
 router.post('/send', async (req, res) => {
     try {
