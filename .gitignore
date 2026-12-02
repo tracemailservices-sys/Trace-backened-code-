@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.git_backup/
+uploads/
+*.log
+.DS_Store
