@@ -4,6 +4,7 @@ const { v4: uuidv4 } = require('uuid');
 const supabase = require('../db');
 const requireAdmin = require('../middleware/requireAdmin');
 const upload = require('../middleware/imageUpload');
+const { insertWithSequenceRecovery } = require('../utils/supabaseInsert');
 
 const BUCKET = 'blog-images';
 
@@ -106,18 +107,12 @@ router.post('/', requireAdmin, upload.single('image'), async (req, res) => {
             image = await uploadToStorage(req.file, 'news');
         }
 
-        const { data, error } = await supabase
-            .from('news')
-            .insert({
-                title,
-                tag: tag || null,
-                link: link || null,
-                image: image || null
-            })
-            .select('id')
-            .single();
-
-        if (error) throw error;
+        const data = await insertWithSequenceRecovery(supabase, 'news', {
+            title,
+            tag: tag || null,
+            link: link || null,
+            image: image || null
+        });
 
         res.json({ success: true, id: data.id });
     } catch (err) {
