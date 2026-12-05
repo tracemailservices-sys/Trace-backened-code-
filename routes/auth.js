@@ -219,6 +219,7 @@ async function finalizeLogin({ req, res, user, schemaReady, ipAddress, userAgent
 
     return res.json({
         success: true,
+        accessToken,
         username: user.username,
         email: user.email || null,
         mfaEnabled: Boolean(user.mfa_enabled),
@@ -567,7 +568,7 @@ router.post('/refresh', refreshLimiter, async (req, res) => {
 
         const tokens = issueSessionTokens(user);
         setAuthCookies(res, req, tokens.accessToken, tokens.refreshToken);
-        return res.json({ success: true, username: user.username });
+        return res.json({ success: true, accessToken: tokens.accessToken, username: user.username });
     } catch (err) {
         console.error('Refresh error:', err);
         return res.status(500).json({ message: 'Failed to refresh session.' });
@@ -584,6 +585,8 @@ router.post('/logout', async (req, res) => {
     let username = null;
     const cookies = parseCookies(req);
     const refreshToken = cookies[REFRESH_COOKIE_NAME];
+    const authHeader = req.headers.authorization;
+    const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
     if (refreshToken) {
         try {
             const decoded = jwt.verify(refreshToken, getRefreshSecret(), { ignoreExpiration: true });
@@ -591,6 +594,14 @@ router.post('/logout', async (req, res) => {
             username = decoded?.username || null;
         } catch {
             // Ignore malformed cookie during logout
+        }
+    } else if (bearerToken) {
+        try {
+            const decoded = jwt.verify(bearerToken, getJwtSecret(), { ignoreExpiration: true });
+            adminId = decoded?.id || null;
+            username = decoded?.username || null;
+        } catch {
+            // Ignore malformed bearer token during logout
         }
     }
 
@@ -731,7 +742,11 @@ router.post('/change-password', requireAdmin, sensitiveAuthLimiter, async (req, 
             userAgent,
         });
 
-        return res.json({ success: true, message: 'Password updated and other sessions revoked.' });
+        return res.json({
+            success: true,
+            accessToken: tokens.accessToken,
+            message: 'Password updated and other sessions revoked.',
+        });
     } catch (err) {
         console.error('Change password error:', err);
         return res.status(500).json({ message: 'Failed to update password.' });

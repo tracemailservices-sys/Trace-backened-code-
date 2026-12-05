@@ -23,6 +23,7 @@ app.use((req, res, next) => {
 const ALLOWED_ORIGINS = new Set([
     'https://tracenetwork.in',
     'https://www.tracenetwork.in',
+    'https://tracedevurl.netlify.app',
     ...(process.env.CORS_ORIGINS
         ? process.env.CORS_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
         : []),
@@ -30,7 +31,10 @@ const ALLOWED_ORIGINS = new Set([
 
 const isAllowedOrigin = (origin) => {
     if (!origin || ALLOWED_ORIGINS.has(origin)) return true;
-    if (/^https:\/\/([a-z0-9-]+\.)?tracenetwork\.in$/i.test(origin)) {
+    if (
+        /^https:\/\/([a-z0-9-]+\.)?tracenetwork\.in$/i.test(origin) ||
+        /^https:\/\/[a-z0-9-]+--tracedevurl\.netlify\.app$/i.test(origin)
+    ) {
         return true;
     }
     if (process.env.NODE_ENV !== 'production') {
