@@ -4,7 +4,9 @@ const { v4: uuidv4 } = require('uuid');
 const supabase = require('../db');
 const requireAdmin = require('../middleware/requireAdmin');
 const upload = require('../middleware/imageUpload');
+const { wafInspectBody } = require('../middleware/waf');
 const { insertWithSequenceRecovery } = require('../utils/supabaseInsert');
+const { parsePositiveBigIntId, sanitizeSafeUrl, validateUploadedFileMagicBytes } = require('../utils/validation');
 
 const BUCKET = 'blog-images';
 
@@ -14,8 +16,13 @@ const BUCKET = 'blog-images';
  */
 async function uploadToStorage(file, folder = 'news') {
     if (!file || !file.buffer) return '';
-    const ext = file.originalname.split('.').pop();
-    const path = `${folder}/${uuidv4()}.${ext}`;
+    const sig = validateUploadedFileMagicBytes(file, 'image');
+    if (!sig.valid) {
+        const err = new Error(sig.message);
+        err.statusCode = 400;
+        throw err;
+    }
+    const path = `${folder}/${uuidv4()}.${sig.ext}`;
 
     const { error } = await supabase.storage
         .from(BUCKET)
@@ -63,12 +70,17 @@ router.get('/', async (req, res) => {
         res.json(data || []);
     } catch (err) {
         console.error('Error fetching news:', err);
-        res.status(500).json({ error: err.message });
+        res.status(500).json({ message: 'Internal server error' });
     }
 });
 
 // ─── GET single news ──────────────────────────────────────────
 router.get('/:id', async (req, res) => {
+    const validId = parsePositiveBigIntId(req.params.id);
+    if (!validId) {
+        return res.status(400).json({ message: 'Invalid id' });
+    }
+
     try {
         res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
         res.set('Pragma', 'no-cache');
@@ -77,7 +89,7 @@ router.get('/:id', async (req, res) => {
         const { data, error } = await supabase
             .from('news')
             .select('*')
-            .eq('id', req.params.id)
+            .eq('id', validId)
             .single();
 
         if (error) {
@@ -88,45 +100,53 @@ router.get('/:id', async (req, res) => {
         res.json(data);
     } catch (err) {
         console.error('Error fetching news:', err);
-        res.status(500).json({ error: err.message });
+        res.status(500).json({ message: 'Internal server error' });
     }
 });
 
 // ─── POST create news ─────────────────────────────────────────
-router.post('/', requireAdmin, upload.single('image'), async (req, res) => {
+router.post('/', requireAdmin, upload.single('image'), wafInspectBody, async (req, res) => {
     try {
         const { title, tag, link, image_url } = req.body;
 
-        if (!title) {
+        if (!title || !String(title).trim()) {
             return res.status(400).json({ error: 'Title is required.' });
         }
 
         // Upload cover image
-        let image = image_url || '';
+        let image = sanitizeSafeUrl(image_url) || '';
         if (req.file) {
             image = await uploadToStorage(req.file, 'news');
         }
 
         const data = await insertWithSequenceRecovery(supabase, 'news', {
-            title,
-            tag: tag || null,
-            link: link || null,
+            title: String(title).trim(),
+            tag: tag ? String(tag).trim() : null,
+            link: sanitizeSafeUrl(link),
             image: image || null
         });
 
         res.json({ success: true, id: data.id });
     } catch (err) {
+        if (err?.statusCode === 400) {
+            return res.status(400).json({ error: err.message });
+        }
         console.error('Error creating news:', err);
-        res.status(500).json({ error: err.message });
+        res.status(500).json({ message: 'Internal server error' });
     }
 });
 
 // ─── PUT update news ──────────────────────────────────────────
-router.put('/:id', requireAdmin, upload.single('image'), async (req, res) => {
+router.put('/:id', requireAdmin, upload.single('image'), wafInspectBody, async (req, res) => {
+    const validId = parsePositiveBigIntId(req.params.id);
+    if (!validId) {
+        return res.status(400).json({ message: 'Invalid id' });
+    }
+
     try {
         const { title, tag, link, image_url } = req.body;
 
-        if (!title) {
+        if (!title || !String(title).trim()) {
             return res.status(400).json({ error: 'Title is required.' });
         }
 
@@ -134,7 +154,7 @@ router.put('/:id', requireAdmin, upload.single('image'), async (req, res) => {
         const { data: existing, error: fetchErr } = await supabase
             .from('news')
             .select('*')
-            .eq('id', req.params.id)
+            .eq('id', validId)
             .single();
 
         if (fetchErr) {
@@ -143,7 +163,7 @@ router.put('/:id', requireAdmin, upload.single('image'), async (req, res) => {
         }
 
         // Handle image
-        let image = image_url || existing.image;
+        let image = sanitizeSafeUrl(image_url) || existing.image;
         if (req.file) {
             await deleteFromStorage(existing.image); // remove old image
             image = await uploadToStorage(req.file, 'news');
@@ -152,30 +172,38 @@ router.put('/:id', requireAdmin, upload.single('image'), async (req, res) => {
         const { error } = await supabase
             .from('news')
             .update({
-                title,
-                tag: tag || null,
-                link: link || null,
+                title: String(title).trim(),
+                tag: tag ? String(tag).trim() : null,
+                link: sanitizeSafeUrl(link),
                 image: image || null
             })
-            .eq('id', req.params.id);
+            .eq('id', validId);
 
         if (error) throw error;
 
         res.json({ success: true });
     } catch (err) {
+        if (err?.statusCode === 400) {
+            return res.status(400).json({ error: err.message });
+        }
         console.error('Error updating news:', err);
-        res.status(500).json({ error: err.message });
+        res.status(500).json({ message: 'Internal server error' });
     }
 });
 
 // ─── DELETE news ──────────────────────────────────────────────
 router.delete('/:id', requireAdmin, async (req, res) => {
+    const validId = parsePositiveBigIntId(req.params.id);
+    if (!validId) {
+        return res.status(400).json({ message: 'Invalid id' });
+    }
+
     try {
         // Fetch first so we can clean up storage files
         const { data: newsItem } = await supabase
             .from('news')
             .select('image')
-            .eq('id', req.params.id)
+            .eq('id', validId)
             .single();
 
         if (newsItem && newsItem.image) {
@@ -185,14 +213,14 @@ router.delete('/:id', requireAdmin, async (req, res) => {
         const { error } = await supabase
             .from('news')
             .delete()
-            .eq('id', req.params.id);
+            .eq('id', validId);
 
         if (error) throw error;
 
         res.json({ success: true });
     } catch (err) {
         console.error('Error deleting news:', err);
-        res.status(500).json({ error: err.message });
+        res.status(500).json({ message: 'Internal server error' });
     }
 });
 

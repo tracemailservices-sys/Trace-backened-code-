@@ -9,6 +9,17 @@ const net = require('net');
 const path = require('path');
 const supabase = require('../db');
 const requireAdmin = require('../middleware/requireAdmin');
+const { createRateLimiter } = require('../middleware/rateLimiter');
+const { wafInspectBody } = require('../middleware/waf');
+const { verifyTurnstileToken, getClientIp } = require('../utils/adminSecurity');
+const { validatePublicForm, validateUploadedFileMagicBytes } = require('../utils/validation');
+
+const publicFormLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    keyPrefix: 'public-contact',
+    message: 'Too many submissions from this IP. Please wait 15 minutes and try again.',
+});
 
 const ALLOWED_RESUME_EXTS = new Set(['.pdf', '.doc', '.docx']);
 const ALLOWED_RESUME_MIMES = new Set([
@@ -33,34 +44,25 @@ const RESUME_BUCKET = 'resumes';
 const RESEND_KEY = process.env.RESEND_API_KEY;
 const resendClient = RESEND_KEY ? new Resend(RESEND_KEY) : null;
 
-// ─── Helper to parse email recipients ─────────────────────────
+// ─── Helper to parse email recipients from environment ────────
+const parseRecipientEnv = (raw) =>
+    String(raw || '').split(',').map((email) => email.trim()).filter(Boolean);
+
 const getContactRecipients = () => {
-    const envEmails = process.env.CONTACT_TO_EMAIL;
-    if (envEmails) {
-        return envEmails.split(',').map(email => email.trim()).filter(Boolean);
-    }
-    return ['connect@tracenetwork.in', 'traceservers@gmail.com'];
+    const list = parseRecipientEnv(process.env.CONTACT_TO_EMAIL);
+    return list.length ? list : parseRecipientEnv(process.env.EMAIL_USER);
 };
 
 const getCareerRecipients = () => {
-    const envEmails = process.env.CAREER_TO_EMAIL;
-    if (envEmails) {
-        return envEmails.split(',').map(email => email.trim()).filter(Boolean);
-    }
-    return ['hr@tracenetwork.in', 'traceservers@gmail.com'];
+    const list = parseRecipientEnv(process.env.CAREER_TO_EMAIL);
+    return list.length ? list : parseRecipientEnv(process.env.EMAIL_USER);
 };
 
 const getCertificateRecipients = () => {
-    const envEmails = process.env.CERTIFICATE_TO_EMAIL;
-    if (envEmails) {
-        return envEmails.split(',').map(email => email.trim()).filter(Boolean);
-    }
-    return [
-        'Vaibhav@tracenetwork.in',
-        'ranadeep@tracenetwork.in',
-        'ravi@tracenetwork.in',
-        'traceservers@gmail.com'
-    ];
+    const list = parseRecipientEnv(process.env.CERTIFICATE_TO_EMAIL);
+    if (list.length) return list;
+    const fallback = parseRecipientEnv(process.env.CONTACT_TO_EMAIL);
+    return fallback.length ? fallback : parseRecipientEnv(process.env.EMAIL_USER);
 };
 
 // ─── Nodemailer Transporter Factory (Fallback) ──────────────────
@@ -208,12 +210,12 @@ const sendMailSmart = async (mailOptions) => {
     return await sendMailWithFallback(mailOptions);
 };
 
-const getSenderEmail = () => process.env.EMAIL_USER || 'traceservers@gmail.com';
+const getSenderEmail = () => process.env.EMAIL_USER || 'onboarding@resend.dev';
 
 // ─── Upload resume to Supabase Storage ───────────────────────
-async function uploadResume(file) {
+async function uploadResume(file, verifiedExt) {
     if (!file || !file.buffer) return null;
-    const ext = file.originalname.split('.').pop();
+    const ext = verifiedExt || 'pdf';
     const path = `${uuidv4()}.${ext}`;
 
     const { error } = await supabase.storage
@@ -300,7 +302,7 @@ router.get('/verify-smtp', requireAdmin, async (req, res) => {
         res.status(500).json({
             success: false,
             status: 'Engine Verification Failed',
-            error: err.message
+            message: 'Unable to verify email delivery engine.'
         });
     }
 });
@@ -472,18 +474,29 @@ router.get('/check-config', requireAdmin, async (req, res) => {
             }
         });
     } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
+        console.error('check-config error:', error);
+        res.status(500).json({ success: false, message: 'Unable to check configuration.' });
     }
 });
 
 // ─── POST /api/contact/send  (General contact form) ──────────
-router.post('/send', async (req, res) => {
+router.post('/send', publicFormLimiter, async (req, res) => {
     try {
-        const { name, email, Phone, subject, message } = req.body;
-
-        if (!name || !email || !Phone || !message) {
-            return res.status(400).json({ success: false, message: 'All fields are required' });
+        const captchaCheck = await verifyTurnstileToken(req.body?.turnstileToken, getClientIp(req));
+        if (!captchaCheck.success) {
+            return res.status(400).json({ success: false, message: captchaCheck.message });
         }
+
+        const validation = validatePublicForm('send', req.body);
+        if (!validation.valid) {
+            return res.status(400).json({
+                success: false,
+                message: validation.message,
+                errors: validation.errors,
+            });
+        }
+
+        const { name, email, phone, subject, message } = validation.data;
 
         // 1. Persist to Supabase
         const { error: dbErr } = await supabase
@@ -491,8 +504,8 @@ router.post('/send', async (req, res) => {
             .insert({
                 name,
                 email,
-                phone: Phone,
-                subject: subject || null,
+                phone,
+                subject,
                 message,
                 type: 'contact',
             });
@@ -503,7 +516,7 @@ router.post('/send', async (req, res) => {
         const sender = getSenderEmail();
         const safeName = sanitizeHeaderText(name);
         const safeSubject = sanitizeHeaderText(subject, 'General Inquiry');
-        const cleanEmail = String(email).replace(/[\r\n]/g, '').trim();
+        const cleanEmail = email;
 
         const adminMailPromise = sendMailSmart({
             from: `"${safeName}" <${sender}>`,
@@ -518,7 +531,7 @@ router.post('/send', async (req, res) => {
                 details: [
                     { label: 'Full Name', value: name },
                     { label: 'Email Address', value: cleanEmail, href: `mailto:${cleanEmail}` },
-                    { label: 'Phone Number', value: Phone, href: `tel:${String(Phone).replace(/\s+/g, '')}` },
+                    { label: 'Phone Number', value: phone, href: `tel:${phone.replace(/\s+/g, '')}` },
                     { label: 'Service / Topic', value: subject || 'Not specified', badge: true },
                 ],
                 messageLabel: 'Client Message',
@@ -541,7 +554,7 @@ router.post('/send', async (req, res) => {
                 details: [
                     { label: 'Service / Topic', value: subject || 'General Inquiry', badge: true },
                     { label: 'Contact Email', value: cleanEmail },
-                    { label: 'Phone Provided', value: Phone },
+                    { label: 'Phone Provided', value: phone },
                 ],
                 messageLabel: 'Your Submitted Message',
                 messageHtml: formatMultilineHtml(message),
@@ -558,20 +571,47 @@ router.post('/send', async (req, res) => {
             }
         });
 
+        if (dbErr && mailResults[0]?.status === 'rejected') {
+            return res.status(502).json({ success: false, message: 'Unable to deliver your message right now. Please try again shortly.' });
+        }
+
         res.json({ success: true, message: 'Message sent successfully!' });
     } catch (error) {
         console.error('Contact form error:', error);
-        res.status(500).json({ success: false, message: 'Message sending failed: ' + error.message });
+        res.status(500).json({ success: false, message: 'Message sending failed. Please try again later.' });
     }
 });
 
 // ─── POST /api/contact/submit  (Career application) ──────────
-router.post('/submit', upload.single('resume'), async (req, res) => {
+router.post('/submit', publicFormLimiter, upload.single('resume'), wafInspectBody, async (req, res) => {
     try {
-        const { name, email, whyTrace } = req.body;
+        const captchaCheck = await verifyTurnstileToken(req.body?.turnstileToken, getClientIp(req));
+        if (!captchaCheck.success) {
+            return res.status(400).json({ success: false, message: captchaCheck.message });
+        }
 
-        // Upload resume file to Supabase Storage (if provided)
-        const resumeUrl = req.file ? await uploadResume(req.file) : null;
+        const validation = validatePublicForm('submit', req.body);
+        if (!validation.valid) {
+            return res.status(400).json({
+                success: false,
+                message: validation.message,
+                errors: validation.errors,
+            });
+        }
+
+        const { name, email, whyTrace } = validation.data;
+
+        let verifiedResumeExt = null;
+        if (req.file) {
+            const sig = validateUploadedFileMagicBytes(req.file, 'resume');
+            if (!sig.valid) {
+                return res.status(400).json({ success: false, message: sig.message });
+            }
+            verifiedResumeExt = sig.ext;
+        }
+
+        // Upload resume file to Supabase Storage (if provided) — only after validation & magic-byte check succeed
+        const resumeUrl = req.file ? await uploadResume(req.file, verifiedResumeExt) : null;
 
         // 1. Persist to Supabase
         const { error: dbErr } = await supabase
@@ -579,7 +619,7 @@ router.post('/submit', upload.single('resume'), async (req, res) => {
             .insert({
                 name,
                 email,
-                why_trace: whyTrace || null,
+                why_trace: whyTrace,
                 resume_url: resumeUrl,
             });
 
@@ -587,12 +627,12 @@ router.post('/submit', upload.single('resume'), async (req, res) => {
 
         const sender = getSenderEmail();
         const safeName = sanitizeHeaderText(name, 'Candidate');
-        const cleanEmail = String(email || '').replace(/[\r\n]/g, '').trim();
+        const cleanEmail = email;
 
         // 2. Prepare and await email notifications
         const mailOptions = {
             from: `"${safeName}" <${sender}>`,
-            replyTo: cleanEmail || undefined,
+            replyTo: cleanEmail,
             to: getCareerRecipients(),
             subject: `[Career Application] ${safeName}`,
             html: buildEmailLayout({
@@ -601,16 +641,16 @@ router.post('/submit', upload.single('resume'), async (req, res) => {
                 subtitle: `Applicant: ${safeName}`,
                 intro: 'A candidate has submitted an application through the Work With Us portal.',
                 details: [
-                    { label: 'Candidate Name', value: name || 'Not provided' },
-                    { label: 'Email Address', value: cleanEmail || 'Not provided', href: cleanEmail ? `mailto:${cleanEmail}` : null },
+                    { label: 'Candidate Name', value: name },
+                    { label: 'Email Address', value: cleanEmail, href: `mailto:${cleanEmail}` },
                     { label: 'Resume Attached', value: req.file ? `${req.file.originalname} (attached)` : 'No file attached', badge: true },
                     ...(resumeUrl ? [{ label: 'Stored Resume Link', value: 'Open Uploaded Resume', href: resumeUrl }] : []),
                 ],
                 messageLabel: 'Why Team Trace',
-                messageHtml: whyTrace ? formatMultilineHtml(whyTrace) : '<span style="color:#64748b;">No statement provided.</span>',
+                messageHtml: formatMultilineHtml(whyTrace),
                 cta: resumeUrl
                     ? { label: 'View / Download Resume', url: resumeUrl }
-                    : (cleanEmail ? { label: `Reply to ${safeName}`, url: `mailto:${cleanEmail}` } : null),
+                    : { label: `Reply to ${safeName}`, url: `mailto:${cleanEmail}` },
                 secondaryNote: req.file
                     ? 'The candidate resume is also attached directly to this email.'
                     : 'No resume attachment was included with this submission.',
@@ -635,15 +675,15 @@ router.post('/submit', upload.single('resume'), async (req, res) => {
             html: buildEmailLayout({
                 badge: 'Application Received',
                 title: 'Thank You for Applying to Trace Network',
-                greeting: `Hello ${name || 'Applicant'},`,
+                greeting: `Hello ${name},`,
                 intro: 'Thank you for your interest in joining Trace Network & Engineering. We have successfully received your application and resume.',
                 details: [
-                    { label: 'Applicant Name', value: name || 'Not provided' },
+                    { label: 'Applicant Name', value: name },
                     { label: 'Resume Status', value: req.file ? `Received (${req.file.originalname})` : 'Submitted without attachment', badge: true },
                     { label: 'Next Step', value: 'HR & Technical Team Review' },
                 ],
                 messageLabel: 'Your Note — Why Team Trace',
-                messageHtml: whyTrace ? formatMultilineHtml(whyTrace) : '',
+                messageHtml: formatMultilineHtml(whyTrace),
                 cta: { label: 'Learn About Trace Network', url: 'https://tracenetwork.in/work-with-us' },
                 secondaryNote: 'Our HR team will review your profile and reach out if your qualifications match our current openings.',
                 signatureTeam: 'HR & Careers Team',
@@ -657,21 +697,35 @@ router.post('/submit', upload.single('resume'), async (req, res) => {
             }
         });
 
+        if (dbErr && mailResults[0]?.status === 'rejected') {
+            return res.status(502).json({ success: false, message: 'Unable to submit your application right now. Please try again shortly.' });
+        }
+
         res.json({ success: true, message: 'Application sent successfully!' });
     } catch (error) {
         console.error('Career application error:', error);
-        res.status(500).json({ success: false, message: 'Mailer Error: ' + error.message });
+        res.status(500).json({ success: false, message: 'Application submission failed. Please try again later.' });
     }
 });
 
 // ─── POST /api/contact/service-request  (VAPT offer form) ────
-router.post('/service-request', async (req, res) => {
+router.post('/service-request', publicFormLimiter, async (req, res) => {
     try {
-        const { name, email, phone, company, service, message } = req.body;
-
-        if (!name || !email || !phone || !service) {
-            return res.status(400).json({ success: false, message: 'Name, email, phone, and service are required' });
+        const captchaCheck = await verifyTurnstileToken(req.body?.turnstileToken, getClientIp(req));
+        if (!captchaCheck.success) {
+            return res.status(400).json({ success: false, message: captchaCheck.message });
         }
+
+        const validation = validatePublicForm('service-request', req.body);
+        if (!validation.valid) {
+            return res.status(400).json({
+                success: false,
+                message: validation.message,
+                errors: validation.errors,
+            });
+        }
+
+        const { name, email, phone, company, service, message } = validation.data;
 
         // 1. Persist to Supabase
         const { error: dbErr } = await supabase
@@ -691,7 +745,7 @@ router.post('/service-request', async (req, res) => {
         const sender = getSenderEmail();
         const safeName = sanitizeHeaderText(name);
         const safeService = sanitizeHeaderText(service, 'Service Assessment');
-        const cleanEmail = String(email).replace(/[\r\n]/g, '').trim();
+        const cleanEmail = email;
 
         const adminMailPromise = sendMailSmart({
             from: `"${safeName}" <${sender}>`,
@@ -706,7 +760,7 @@ router.post('/service-request', async (req, res) => {
                 details: [
                     { label: 'Full Name', value: name },
                     { label: 'Work Email', value: cleanEmail, href: `mailto:${cleanEmail}` },
-                    { label: 'Phone Number', value: phone, href: `tel:${String(phone).replace(/\s+/g, '')}` },
+                    { label: 'Phone Number', value: phone, href: `tel:${phone.replace(/\s+/g, '')}` },
                     { label: 'Company', value: company || 'Not provided' },
                     { label: 'Service Requested', value: service, badge: true },
                 ],
@@ -747,26 +801,38 @@ router.post('/service-request', async (req, res) => {
             }
         });
 
+        if (dbErr && mailResults[0]?.status === 'rejected') {
+            return res.status(502).json({ success: false, message: 'Unable to submit your service request right now. Please try again shortly.' });
+        }
+
         res.json({ success: true, message: 'Service request sent successfully!' });
     } catch (error) {
         console.error('Service request error:', error);
-        res.status(500).json({ success: false, message: 'Request sending failed: ' + error.message });
+        res.status(500).json({ success: false, message: 'Request sending failed. Please try again later.' });
     }
 });
 
 // ─── POST /api/contact/certificate-register (Certificate Account Registration) ──
-router.post('/certificate-register', async (req, res) => {
+router.post('/certificate-register', publicFormLimiter, async (req, res) => {
     try {
-        const fullName = req.body.fullName || req.body.name;
-        const email = req.body.email || req.body.officialEmail;
-        const phone = req.body.phone || req.body.contactNumber;
-        const company = req.body.company || req.body.companyName;
-
-        if (!fullName || !email || !phone || !company) {
-            return res.status(400).json({ success: false, message: 'Full Name, Official Email ID, Contact Number, and Company Name are required' });
+        const captchaCheck = await verifyTurnstileToken(req.body?.turnstileToken, getClientIp(req));
+        if (!captchaCheck.success) {
+            return res.status(400).json({ success: false, message: captchaCheck.message });
         }
 
+        const validation = validatePublicForm('certificate-register', req.body);
+        if (!validation.valid) {
+            return res.status(400).json({
+                success: false,
+                message: validation.message,
+                errors: validation.errors,
+            });
+        }
+
+        const { fullName, email, phone, company } = validation.data;
+
         // 1. Persist to Supabase cert_users or contact_submissions table
+        let dbFailed = false;
         try {
             const { error: dbErr } = await supabase
                 .from('cert_users')
@@ -781,7 +847,7 @@ router.post('/certificate-register', async (req, res) => {
 
             if (dbErr) {
                 console.error('DB insert error (cert_users):', dbErr.message);
-                await supabase
+                const fallback = await supabase
                     .from('contact_submissions')
                     .insert({
                         name: fullName,
@@ -790,16 +856,18 @@ router.post('/certificate-register', async (req, res) => {
                         subject: `Certificate Account Registration: ${company}`,
                         message: `Company Name: ${company}`,
                         type: 'certificate_registration',
-                    }).catch(err => console.error('Fallback DB insert error:', err.message));
+                    });
+                if (fallback.error) dbFailed = true;
             }
         } catch (dbEx) {
             console.error('DB insert exception (certificate-registration):', dbEx);
+            dbFailed = true;
         }
 
         // 2. Await emails
         const sender = getSenderEmail();
         const safeName = sanitizeHeaderText(fullName);
-        const cleanEmail = String(email).replace(/[\r\n]/g, '').trim();
+        const cleanEmail = email;
 
         const adminMailPromise = sendMailSmart({
             from: `"${safeName}" <${sender}>`,
@@ -814,7 +882,7 @@ router.post('/certificate-register', async (req, res) => {
                 details: [
                     { label: 'Full Name', value: fullName },
                     { label: 'Official Email ID', value: cleanEmail, href: `mailto:${cleanEmail}` },
-                    { label: 'Contact Number', value: phone, href: `tel:${String(phone).replace(/\s+/g, '')}` },
+                    { label: 'Contact Number', value: phone, href: `tel:${phone.replace(/\s+/g, '')}` },
                     { label: 'Company Name', value: company },
                     { label: 'Account Status', value: 'Pending Admin Approval', badge: true },
                 ],
@@ -853,10 +921,14 @@ router.post('/certificate-register', async (req, res) => {
             }
         });
 
+        if (dbFailed && mailResults[0]?.status === 'rejected') {
+            return res.status(502).json({ success: false, message: 'Unable to submit registration right now. Please try again shortly.' });
+        }
+
         res.json({ success: true, message: 'Account registration details submitted successfully!' });
     } catch (error) {
         console.error('Certificate registration error:', error);
-        res.status(500).json({ success: false, message: 'Registration email failed: ' + error.message });
+        res.status(500).json({ success: false, message: 'Registration failed. Please try again later.' });
     }
 });
 

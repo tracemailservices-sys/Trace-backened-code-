@@ -67,7 +67,7 @@ const sendViaGmailWebhook = async (mailOptions) => {
 
     const payload = {
         secret: process.env.GMAIL_WEBHOOK_SECRET || '',
-        to: mailOptions.to,
+        to: Array.isArray(mailOptions.to) ? mailOptions.to.join(',') : mailOptions.to,
         replyTo: mailOptions.replyTo || undefined,
         senderName: extractSenderName(mailOptions.from),
         subject: mailOptions.subject,
@@ -125,34 +125,81 @@ async function sendMailSmart(mailOptions) {
     return sendMailWithFallback(mailOptions);
 }
 
-async function sendAdminOtpEmail({ to, username, otp, expiresMinutes = 5 }) {
+async function sendAdminOtpEmail({ to, username, otp, expiresMinutes = 5, purpose = 'login' }) {
     const from = process.env.EMAIL_USER
         ? `"Trace Network Security" <${process.env.EMAIL_USER}>`
         : 'Trace Network Security <onboarding@resend.dev>';
 
+    const copyByPurpose = {
+        login: {
+            subject: `[Trace Admin] Verification code: ${otp}`,
+            heading: 'Admin Login Verification Code',
+            intro: 'enter this one-time verification code to complete your admin sign-in:',
+            warning: 'If you did not request this login, change your admin password immediately.',
+        },
+        reset: {
+            subject: `[Trace Admin] Password reset OTP: ${otp}`,
+            heading: 'Password Reset / Setup Verification Code',
+            intro: 'enter this one-time verification code to set or reset your admin password:',
+            warning: 'If you did not request a password reset, you can safely ignore this email and alert your administrator.',
+        },
+        change: {
+            subject: `[Trace Admin] Password change OTP: ${otp}`,
+            heading: 'Password Change Verification Code',
+            intro: 'enter this one-time verification code to confirm your password change:',
+            warning: 'If you did not initiate a password change, sign out all sessions and contact support immediately.',
+        },
+    };
+    const copy = copyByPurpose[purpose] || copyByPurpose.login;
+
     const html = `
       <div style="font-family:Segoe UI,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#1a202c;">
-        <h2 style="margin:0 0 8px;color:#2b6cb0;">Admin Login Verification Code</h2>
-        <p style="margin:0 0 16px;color:#4a5568;">Hi <strong>${escapeHtml(username)}</strong>, enter this one-time verification code to complete your admin sign-in:</p>
+        <h2 style="margin:0 0 8px;color:#2b6cb0;">${escapeHtml(copy.heading)}</h2>
+        <p style="margin:0 0 16px;color:#4a5568;">Hi <strong>${escapeHtml(username)}</strong>, ${escapeHtml(copy.intro)}</p>
         <div style="background:#f7fafc;border:1px solid #cbd5e0;border-radius:8px;padding:16px;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;color:#1a202c;margin:16px 0;">
           ${escapeHtml(otp)}
         </div>
         <p style="margin:0 0 8px;font-size:13px;color:#718096;">This code expires in ${expiresMinutes} minutes. Never share this code with anyone.</p>
-        <p style="margin:0;font-size:13px;color:#e53e3e;">If you did not request this login, change your admin password immediately.</p>
+        <p style="margin:0;font-size:13px;color:#e53e3e;">${escapeHtml(copy.warning)}</p>
       </div>
     `;
 
     return sendMailSmart({
         from,
         to,
-        subject: `[Trace Admin] Verification code: ${otp}`,
+        subject: copy.subject,
         html,
     });
 }
 
+function buildAlertRecipients(to) {
+    const raw = [];
+    if (Array.isArray(to)) {
+        for (const item of to) raw.push(String(item || ''));
+    } else if (to) {
+        raw.push(String(to));
+    }
+    if (process.env.ADMIN_ALERT_EMAIL) {
+        for (const item of String(process.env.ADMIN_ALERT_EMAIL).split(',')) {
+            raw.push(item);
+        }
+    }
+
+    const seen = new Set();
+    const recipients = [];
+    for (const entry of raw) {
+        const cleaned = entry.trim().toLowerCase();
+        if (cleaned && !seen.has(cleaned)) {
+            seen.add(cleaned);
+            recipients.push(cleaned);
+        }
+    }
+    return recipients;
+}
+
 async function sendSecurityAlertEmail({ to, username, subject, title, message, ipAddress = '', userAgent = '' }) {
-    const recipient = to || process.env.ADMIN_ALERT_EMAIL;
-    if (!recipient) return;
+    const recipients = buildAlertRecipients(to);
+    if (!recipients.length) return;
 
     const from = process.env.EMAIL_USER
         ? `"Trace Network Security" <${process.env.EMAIL_USER}>`
@@ -175,7 +222,7 @@ async function sendSecurityAlertEmail({ to, username, subject, title, message, i
     try {
         await sendMailSmart({
             from,
-            to: recipient,
+            to: recipients,
             subject: `[Trace Admin Security] ${subject}`,
             html,
         });
@@ -185,6 +232,7 @@ async function sendSecurityAlertEmail({ to, username, subject, title, message, i
 }
 
 module.exports = {
+    buildAlertRecipients,
     sendAdminOtpEmail,
     sendSecurityAlertEmail,
 };

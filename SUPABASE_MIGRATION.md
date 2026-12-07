@@ -52,9 +52,9 @@ Edit `server/.env`:
 SUPABASE_URL=https://your-project-id.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=your-service-role-key-here
 JWT_SECRET=your-long-random-string-here
-EMAIL_USER=your-gmail@gmail.com
-EMAIL_PASS=your-gmail-app-password
-CONTACT_TO_EMAIL=Support@tracenetwork.in
+EMAIL_USER=your-smtp-email@your-domain.com
+EMAIL_PASS=your-smtp-password
+CONTACT_TO_EMAIL=contact@your-domain.com
 PORT=5000
 ```
 
@@ -73,10 +73,10 @@ npm install
 
 ```bash
 cd server
-node seed-admins.js
+SEED_ADMIN_USERNAME="<admin_username>" SEED_ADMIN_EMAIL="<admin_email>" SEED_ADMIN_PASSWORD="<strong_password>" node seed-admins.js
 ```
 
-This inserts the default admin accounts with bcrypt-hashed passwords into Supabase.
+This inserts or updates an admin account with a bcrypt-hashed password into Supabase without storing credentials in code.
 
 ---
 

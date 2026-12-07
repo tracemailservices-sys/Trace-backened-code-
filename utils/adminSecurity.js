@@ -15,8 +15,6 @@ const COMMON_WEAK_PASSWORDS = new Set([
     'welcome@1234',
     'qwerty12345!',
     'changeme123!',
-    'tracenetwork1',
-    'trace@123456',
 ]);
 
 function getJwtSecret() {
@@ -230,6 +228,73 @@ function validateStrongPassword(password, username = '') {
     return null;
 }
 
+const MAX_PASSWORD_HISTORY = 5;
+
+async function isPasswordReused(candidatePassword, currentHash, history = []) {
+    const hashesToCheck = [];
+    if (currentHash) hashesToCheck.push(currentHash);
+    if (Array.isArray(history)) {
+        for (const h of history.slice(0, MAX_PASSWORD_HISTORY)) {
+            if (typeof h === 'string' && h && !hashesToCheck.includes(h)) {
+                hashesToCheck.push(h);
+            }
+        }
+    }
+    for (const hash of hashesToCheck) {
+        try {
+            if (await bcrypt.compare(candidatePassword, hash)) {
+                return true;
+            }
+        } catch {
+            // Skip malformed hash entries
+        }
+    }
+    return false;
+}
+
+function buildUpdatedPasswordHistory(newHash, existingHistory = [], previousHash = null) {
+    const next = [newHash];
+    if (previousHash && previousHash !== newHash) {
+        next.push(previousHash);
+    }
+    if (Array.isArray(existingHistory)) {
+        for (const h of existingHistory) {
+            if (typeof h === 'string' && h && !next.includes(h)) {
+                next.push(h);
+            }
+            if (next.length >= MAX_PASSWORD_HISTORY) break;
+        }
+    }
+    return next.slice(0, MAX_PASSWORD_HISTORY);
+}
+
+/**
+ * Check Have I Been Pwned k-anonymity range API (sends only first 5 chars of SHA-1).
+ * Fails open cleanly when offline or timed out so admin availability is never blocked.
+ */
+async function isPasswordPwned(password) {
+    if (process.env.HIBP_CHECK_ENABLED === 'false' || process.env.NODE_ENV === 'test') {
+        return false;
+    }
+    try {
+        const sha1 = crypto.createHash('sha1').update(String(password || '')).digest('hex').toUpperCase();
+        const prefix = sha1.slice(0, 5);
+        const suffix = sha1.slice(5);
+        const resp = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`, {
+            headers: { 'Add-Padding': 'true' },
+            signal: AbortSignal.timeout(1500),
+        });
+        if (!resp.ok) return false;
+        const body = await resp.text();
+        return body.split(/\r?\n/).some((line) => {
+            const [hashSuffix, count] = line.split(':');
+            return hashSuffix && hashSuffix.trim().toUpperCase() === suffix && Number(count) > 0;
+        });
+    } catch {
+        return false;
+    }
+}
+
 // ─── Cloudflare Turnstile Verification ─────────────────────────
 async function verifyTurnstileToken(token, remoteIp) {
     const secret = process.env.TURNSTILE_SECRET_KEY;
@@ -304,7 +369,7 @@ function isCrossOriginRequest(req) {
 function getCookieOptions(req, maxAgeMs) {
     const isProd = process.env.NODE_ENV === 'production';
     const secure = isProd || isRequestHttps(req);
-    const sameSite = secure && isCrossOriginRequest(req) ? 'none' : 'lax';
+    const sameSite = secure && isCrossOriginRequest(req) ? 'none' : 'strict';
     return {
         httpOnly: true,
         secure,
@@ -398,6 +463,9 @@ module.exports = {
     hashRecoveryCodes,
     consumeRecoveryCode,
     validateStrongPassword,
+    isPasswordReused,
+    buildUpdatedPasswordHistory,
+    isPasswordPwned,
     verifyTurnstileToken,
     parseCookies,
     setAuthCookies,

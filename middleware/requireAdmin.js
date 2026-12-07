@@ -8,6 +8,14 @@ const {
 } = require('../utils/adminSecurity');
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const PASSWORD_CHANGE_ALLOWED_PATHS = new Set([
+    '/api/auth/me',
+    '/api/auth/logout',
+    '/api/auth/logout-all',
+    '/api/auth/refresh',
+    '/api/auth/change-password/send-otp',
+    '/api/auth/change-password',
+]);
 
 function extractAuthToken(req) {
     const cookies = parseCookies(req);
@@ -23,9 +31,10 @@ function extractAuthToken(req) {
 
 /**
  * Allows the request only with a valid, non-revoked admin access JWT
- * (from HttpOnly cookie or Authorization Bearer header).
+ * (from HttpOnly cookie or Authorization Bearer header), enforcing optional
+ * first-login mandatory password rotation before accessing general admin routes.
  */
-module.exports = async function requireAdmin(req, res, next) {
+async function requireAdmin(req, res, next) {
     const { token, viaCookie } = extractAuthToken(req);
     if (!token) {
         return res.status(401).json({ message: 'Admin login required.' });
@@ -41,7 +50,7 @@ module.exports = async function requireAdmin(req, res, next) {
 
     let decoded;
     try {
-        decoded = jwt.verify(token, getJwtSecret());
+        decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
         if (decoded.type && decoded.type !== 'access') {
             return res.status(401).json({ message: 'Invalid token type.' });
         }
@@ -50,18 +59,38 @@ module.exports = async function requireAdmin(req, res, next) {
     }
 
     try {
-        const { data: user, error } = await supabase
+        let user = null;
+        let error = null;
+
+        const extended = await supabase
             .from('admin_users')
-            .select('id, username, token_version, is_active')
+            .select('id, username, token_version, is_active, role, must_change_password')
             .eq('id', decoded.id)
             .single();
 
-        if (error) {
-            if (isMissingSchemaError(error)) {
-                // Backward compatibility if DB migration has not run yet
-                req.admin = decoded;
+        user = extended.data;
+        error = extended.error;
+
+        if (error && isMissingSchemaError(error)) {
+            const core = await supabase
+                .from('admin_users')
+                .select('id, username, token_version, is_active')
+                .eq('id', decoded.id)
+                .single();
+            user = core.data;
+            error = core.error;
+
+            if (error && isMissingSchemaError(error)) {
+                req.admin = {
+                    ...decoded,
+                    role: decoded.role || 'super_admin',
+                    mustChangePassword: Boolean(decoded.mcp),
+                };
                 return next();
             }
+        }
+
+        if (error) {
             return res.status(401).json({ message: 'Admin session could not be verified.' });
         }
 
@@ -75,10 +104,50 @@ module.exports = async function requireAdmin(req, res, next) {
             return res.status(401).json({ message: 'Session has been revoked. Please sign in again.' });
         }
 
-        req.admin = { id: user.id, username: user.username, tv: currentTv };
+        const role = user.role || decoded.role || 'super_admin';
+        const mustChangePassword = user.must_change_password !== undefined
+            ? Boolean(user.must_change_password)
+            : Boolean(decoded.mcp);
+
+        req.admin = {
+            id: user.id,
+            username: user.username,
+            tv: currentTv,
+            role,
+            mustChangePassword,
+        };
+
+        const fullPath = `${req.baseUrl || ''}${req.path || ''}`.replace(/\/+$/, '');
+        if (mustChangePassword && !PASSWORD_CHANGE_ALLOWED_PATHS.has(fullPath)) {
+            return res.status(403).json({
+                message: 'Password change required before accessing admin resources.',
+                mustChangePassword: true,
+            });
+        }
+
         return next();
     } catch (err) {
         console.error('requireAdmin error:', err);
         return res.status(500).json({ message: 'Authentication verification failed.' });
     }
-};
+}
+
+/**
+ * Role-Based Access Control guard (e.g., requireRole('super_admin')).
+ */
+function requireRole(...allowedRoles) {
+    const allowed = new Set(allowedRoles);
+    return (req, res, next) => {
+        const role = req.admin?.role || 'super_admin';
+        if (!allowed.has(role)) {
+            return res.status(403).json({
+                message: 'Insufficient permissions for this administrative action.',
+            });
+        }
+        return next();
+    };
+}
+
+requireAdmin.requireRole = requireRole;
+
+module.exports = requireAdmin;
