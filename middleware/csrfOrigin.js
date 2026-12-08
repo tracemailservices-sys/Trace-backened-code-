@@ -2,7 +2,8 @@ const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /**
  * Server-side Fetch Metadata & Origin CSRF guard for state-changing requests.
- * Blocks browser cross-site submissions (Sec-Fetch-Site: cross-site) and validates Origin if sent.
+ * Allows explicitly permitted cross-site frontend origins (e.g. Netlify / custom domain -> Render API),
+ * while blocking untrusted origins and browser cross-site submissions lacking an allowed Origin.
  */
 function createCsrfOriginGuard(isAllowedOrigin) {
     return function csrfOriginGuard(req, res, next) {
@@ -10,17 +11,20 @@ function createCsrfOriginGuard(isAllowedOrigin) {
             return next();
         }
 
-        const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
-        if (fetchSite === 'cross-site') {
+        const origin = String(req.headers.origin || '').trim();
+        const hasAllowedOrigin = Boolean(
+            origin && typeof isAllowedOrigin === 'function' && isAllowedOrigin(origin)
+        );
+        if (origin && !hasAllowedOrigin) {
             return res.status(403).json({
-                message: 'Cross-site state-changing request blocked by security policy.',
+                message: 'Origin not allowed by CSRF policy.',
             });
         }
 
-        const origin = String(req.headers.origin || '').trim();
-        if (origin && typeof isAllowedOrigin === 'function' && !isAllowedOrigin(origin)) {
+        const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+        if (fetchSite === 'cross-site' && !hasAllowedOrigin) {
             return res.status(403).json({
-                message: 'Origin not allowed by CSRF policy.',
+                message: 'Cross-site state-changing request blocked by security policy.',
             });
         }
 
